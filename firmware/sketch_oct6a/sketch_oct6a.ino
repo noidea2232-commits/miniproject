@@ -59,6 +59,8 @@ bool deleteFingerprint(uint8_t id);
 bool emptyAllFingerprints();
 void listEnrolledSlots();
 void printHelpMenu();
+void printStationList();
+const char* getStationNameById(int id);
 void checkSerialCommands();
 void processTransitScan(int fingerId, int confidence);
 void reportUnknownFingerprint();
@@ -67,6 +69,43 @@ void notifyBackendEnrollment(int slot);
 void notifyBackendDeletion(int slot);
 void openGateActuator();
 void connectToWiFi();
+
+// Dynamic Terminal Station Selection
+int currentStationId = STATION_ID;
+
+const char* getStationNameById(int id) {
+  switch (id) {
+    case 1: return "Majestic (Central Interchange)";
+    case 2: return "Indiranagar (Zone 2)";
+    case 3: return "MG Road (Zone 1)";
+    case 4: return "Baiyappanahalli (Zone 3)";
+    case 5: return "Cubbon Park (Zone 1)";
+    case 6: return "Vidhana Soudha (Zone 1)";
+    case 7: return "Trinity (Zone 2)";
+    case 8: return "Swami Vivekananda Road (Zone 3)";
+    default: return "Custom Station";
+  }
+}
+
+void printStationList() {
+  Serial.println(F("\n========================================================"));
+  Serial.println(F(" [METRO NETWORK STATIONS]:"));
+  Serial.println(F("   1. Majestic (Central Interchange)"));
+  Serial.println(F("   2. Indiranagar (Zone 2)"));
+  Serial.println(F("   3. MG Road (Zone 1)"));
+  Serial.println(F("   4. Baiyappanahalli (Zone 3)"));
+  Serial.println(F("   5. Cubbon Park (Zone 1)"));
+  Serial.println(F("   6. Vidhana Soudha (Zone 1)"));
+  Serial.println(F("   7. Trinity (Zone 2)"));
+  Serial.println(F("   8. Swami Vivekananda Road (Zone 3)"));
+  Serial.print(F(" Active Gate Terminal: Station #"));
+  Serial.print(currentStationId);
+  Serial.print(F(" ("));
+  Serial.print(getStationNameById(currentStationId));
+  Serial.println(F(")"));
+  Serial.println(F(" Tip: Type 'STATION <id>' to switch station (e.g. STATION 2)."));
+  Serial.println(F("========================================================\n"));
+}
 
 void setup() {
   Serial.begin(115200);
@@ -368,6 +407,8 @@ void printHelpMenu() {
   Serial.println(F("  ENROLL <slot> : Enroll new fingerprint (e.g. ENROLL 1, ENROLL 2)"));
   Serial.println(F("  DELETE <slot> : Erase a fingerprint from sensor (e.g. DELETE 1)"));
   Serial.println(F("  EMPTY         : WIPE ALL fingerprints from sensor memory"));
+  Serial.println(F("  STATION <id>  : Switch active gate terminal station (1 to 8)"));
+  Serial.println(F("  STATIONS      : List all 8 transit network stations"));
   Serial.println(F("  HELP          : Display this command menu"));
   Serial.println(F("========================================================"));
   Serial.println(F(" * Tip: Slot ID must be between 1 and 120."));
@@ -506,6 +547,29 @@ void checkSerialCommands() {
       }
     } else if (upperCmd == "EMPTY" || upperCmd == "CLEAR" || upperCmd == "WIPE" || upperCmd == "DELETE ALL" || upperCmd == "RESET") {
       emptyAllFingerprints();
+    } else if (upperCmd.startsWith("STATION") || upperCmd.startsWith("ST ")) {
+      int spaceIdx = cmd.indexOf(' ');
+      if (spaceIdx > 0) {
+        int newSt = cmd.substring(spaceIdx + 1).toInt();
+        if (newSt >= 1 && newSt <= 8) {
+          currentStationId = newSt;
+          Serial.println(F("========================================================"));
+          Serial.print(F(" [STATION SWITCHED] Active Gate is now: Station #"));
+          Serial.print(currentStationId);
+          Serial.print(F(" — "));
+          Serial.println(getStationNameById(currentStationId));
+          Serial.println(F(" All touch-in and touch-out scans will occur here!"));
+          Serial.println(F("========================================================\n"));
+          soundSuccessChime();
+        } else {
+          Serial.println(F("[STATION] Invalid station ID (1 to 8). Type STATIONS to list."));
+          soundErrorChime();
+        }
+      } else {
+        printStationList();
+      }
+    } else if (upperCmd == "STATIONS") {
+      printStationList();
     } else if (upperCmd == "LIST" || upperCmd == "SHOW" || upperCmd == "L") {
       listEnrolledSlots();
     } else if (upperCmd == "HELP" || upperCmd == "H" || upperCmd == "?") {
@@ -641,6 +705,11 @@ void processTransitScan(int fingerId, int confidence) {
       walletBalance = lookupResult["passenger"]["wallet_balance"].as<float>();
       hasActiveJourney = lookupResult["has_active_journey"].as<bool>();
 
+      String entryStationName = "Station #1";
+      if (hasActiveJourney && lookupResult["active_journey"].is<JsonObject>()) {
+        entryStationName = lookupResult["active_journey"]["entry_station_name"].as<String>();
+      }
+
       // Determine correct action based on active journey state
       if (hasActiveJourney) {
         action = "CHECK-OUT";
@@ -649,15 +718,30 @@ void processTransitScan(int fingerId, int confidence) {
       }
 
       Serial.println(F(""));
-      Serial.println(F("╔══════════════════════════════════════╗"));
-      Serial.print(F("║  PASSENGER: "));
+      Serial.println(F("╔══════════════════════════════════════════════════════╗"));
+      Serial.print(F("║  PASSENGER     : "));
       Serial.println(passengerName);
-      Serial.print(F("║  BALANCE  : Rs."));
-      Serial.println(walletBalance, 0);
-      Serial.print(F("║  ACTION   : "));
+      Serial.print(F("║  ACTION        : "));
       Serial.println(action);
-      Serial.println(F("║  Proceeding in 3 seconds...          ║"));
-      Serial.println(F("╚══════════════════════════════════════╝"));
+      if (hasActiveJourney) {
+        Serial.print(F("║  BOARDED AT    : "));
+        Serial.println(entryStationName);
+        Serial.print(F("║  EXIT TERMINAL : "));
+        Serial.print(getStationNameById(currentStationId));
+        Serial.print(F(" (#"));
+        Serial.print(currentStationId);
+        Serial.println(F(")"));
+      } else {
+        Serial.print(F("║  BOARDING AT   : "));
+        Serial.print(getStationNameById(currentStationId));
+        Serial.print(F(" (#"));
+        Serial.print(currentStationId);
+        Serial.println(F(")"));
+      }
+      Serial.print(F("║  WALLET BALANCE: Rs."));
+      Serial.println(walletBalance, 2);
+      Serial.println(F("║  Turnstile proceeding in 3 seconds...                ║"));
+      Serial.println(F("╚══════════════════════════════════════════════════════╝"));
 
       // Confirmation double beep
       soundConfirmBeep();
@@ -708,7 +792,7 @@ void processTransitScan(int fingerId, int confidence) {
 
   StaticJsonDocument<256> doc;
   doc["fingerprint_id"] = fingerId;
-  doc["station_id"] = STATION_ID;
+  doc["station_id"] = currentStationId;
   doc["gate_type"] = gateMode;
   doc["device_id"] = DEVICE_ID;
 
@@ -731,6 +815,8 @@ void processTransitScan(int fingerId, int confidence) {
     if (!error) {
       const char* gateCmd = resDoc["gate_command"];
       const char* displayText = resDoc["display_text"];
+      float fareDeducted = resDoc["fare_deducted"] | 0.0;
+      float updatedBal = resDoc["updated_balance"] | (walletBalance - fareDeducted);
 
       if (displayText) {
         Serial.print(F("[LCD DISPLAY] "));
@@ -738,6 +824,22 @@ void processTransitScan(int fingerId, int confidence) {
       }
 
       if (gateCmd && String(gateCmd) == "OPEN") {
+        Serial.println(F(""));
+        Serial.println(F("╔══════════════════════════════════════════════════════╗"));
+        if (action == "CHECK-OUT") {
+          Serial.println(F("║  ✓ CHECK-OUT COMPLETED & TURNSTILE UNLOCKED!         ║"));
+          Serial.print(F("║  Fare Deducted : Rs. "));
+          Serial.println(fareDeducted, 2);
+          Serial.print(F("║  New Balance   : Rs. "));
+          Serial.println(updatedBal, 2);
+        } else {
+          Serial.println(F("║  ✓ CHECK-IN COMPLETED & TURNSTILE UNLOCKED!          ║"));
+          Serial.print(F("║  Boarded at    : "));
+          Serial.println(getStationNameById(currentStationId));
+          Serial.print(F("║  Wallet Balance: Rs. "));
+          Serial.println(walletBalance, 2);
+        }
+        Serial.println(F("╚══════════════════════════════════════════════════════╝"));
         Serial.print(F("[GATE] "));
         Serial.print(passengerName);
         Serial.println(F(" — ACCESS APPROVED. Opening turnstile."));

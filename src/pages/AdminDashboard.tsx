@@ -30,6 +30,7 @@ import {
   HardDrive,
   Play,
   Terminal,
+  LogOut,
 } from 'lucide-react';
 import { api } from '../services/api';
 import type {
@@ -144,6 +145,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ stations, fareRu
   const [topupAmount, setTopupAmount] = useState<string>('100');
   const [toppingUp, setToppingUp] = useState<boolean>(false);
 
+  // Active Journey Check-Out Modal
+  const [checkoutJourney, setCheckoutJourney] = useState<Journey | null>(null);
+  const [checkoutExitStationId, setCheckoutExitStationId] = useState<number>(2);
+  const [checkoutLoading, setCheckoutLoading] = useState<boolean>(false);
+
   const handleAdminTopup = async () => {
     if (!topupTarget) return;
     const amt = parseFloat(topupAmount);
@@ -163,6 +169,63 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ stations, fareRu
       setErrorNotice(err.message || 'Failed to add balance');
     } finally {
       setToppingUp(false);
+    }
+  };
+
+  const getCalculatedFare = (fromStationId: number, toStationId: number): number => {
+    if (fromStationId === toStationId) return 10;
+    const rule = fareRules?.find(
+      (r) =>
+        (Number(r.from_station_id) === fromStationId && Number(r.to_station_id) === toStationId) ||
+        (Number(r.from_station_id) === toStationId && Number(r.to_station_id) === fromStationId)
+    );
+    if (rule) return rule.fare;
+    const s1 = stations.find((s) => Number(s.id) === fromStationId);
+    const s2 = stations.find((s) => Number(s.id) === toStationId);
+    if (s1 && s2) {
+      const dist = Math.abs(s1.distance_km - s2.distance_km);
+      if (dist <= 3) return 10;
+      if (dist <= 6) return 12;
+      if (dist <= 9) return 15;
+      if (dist <= 12) return 18;
+      return 20;
+    }
+    return 15;
+  };
+
+  const handleAdminCheckOut = async () => {
+    if (!checkoutJourney) return;
+    try {
+      setCheckoutLoading(true);
+      setErrorNotice(null);
+
+      const fpId = checkoutJourney.passenger_id ? parseInt(String(checkoutJourney.passenger_id).replace(/\D/g, ''), 10) : 1;
+      const res = await fetch('/api/edge/check-out', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fingerprint_id: fpId,
+          passenger_id: checkoutJourney.passenger_id,
+          station_id: checkoutExitStationId,
+          exit_station_id: checkoutExitStationId,
+          device_id: 'ADMIN-OPS-PORTAL',
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.message || data.error || 'Failed to complete check-out');
+      }
+
+      setStatusNotice(
+        `✓ Check-out confirmed for ${checkoutJourney.passenger_name}! Fare ₹${data.fare_deducted?.toFixed(2) || '15.00'} deducted. Updated balance: ₹${data.updated_balance?.toFixed(2)}.`
+      );
+      setCheckoutJourney(null);
+      await loadAllAdminData();
+    } catch (err: any) {
+      setErrorNotice(err.message || 'Check-out failed');
+    } finally {
+      setCheckoutLoading(false);
     }
   };
 
@@ -984,6 +1047,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ stations, fareRu
                   <th className="py-2.5 px-3">Exit Time</th>
                   <th className="py-2.5 px-3">Status</th>
                   <th className="py-2.5 px-3 text-right">Fare Paid</th>
+                  <th className="py-2.5 px-3 text-right">Turnstile Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800 text-slate-300">
@@ -1012,6 +1076,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ stations, fareRu
                     </td>
                     <td className="py-3 px-3 text-right font-mono font-bold text-emerald-400 tabular-nums">
                       {j.fare !== null && j.fare !== undefined ? `₹${j.fare.toFixed(2)}` : '---'}
+                    </td>
+                    <td className="py-3 px-3 text-right">
+                      {j.status === 'IN_PROGRESS' ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCheckoutJourney(j);
+                            const other = stations.find((s) => Number(s.id) !== Number(j.entry_station_id));
+                            if (other) setCheckoutExitStationId(Number(other.id));
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold bg-cyan-500 hover:bg-cyan-400 text-slate-950 transition-all shadow-sm shadow-cyan-500/20 cursor-pointer"
+                        >
+                          <LogOut className="w-3.5 h-3.5" />
+                          <span>Check Out</span>
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-slate-500 font-mono">Completed</span>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -1690,6 +1772,123 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ stations, fareRu
                   <>
                     <Plus className="w-4 h-4" />
                     <span>Add ₹{topupAmount || 0}</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ACTIVE JOURNEY CHECK-OUT MODAL */}
+      {checkoutJourney && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-200">
+          <div className="bg-slate-900 border border-slate-700/80 rounded-2xl w-full max-w-md overflow-hidden shadow-2xl">
+            <div className="p-6 border-b border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center text-cyan-400">
+                  <LogOut className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-white">Complete Commuter Check-Out</h3>
+                  <p className="text-xs text-slate-400 font-mono">{checkoutJourney.journey_code}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCheckoutJourney(null)}
+                className="text-slate-400 hover:text-white transition-colors cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <div className="p-3 bg-slate-950/60 rounded-xl border border-slate-800 space-y-1">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-slate-400">Commuter:</span>
+                  <span className="font-semibold text-white">{checkoutJourney.passenger_name}</span>
+                </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-slate-400">Boarded At:</span>
+                  <span className="font-semibold text-cyan-400">{checkoutJourney.entry_station_name}</span>
+                </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-slate-400">Boarding Time:</span>
+                  <span className="font-mono text-slate-300">{new Date(checkoutJourney.entry_time).toLocaleTimeString()}</span>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-slate-300 uppercase tracking-wider font-mono">
+                  Select Alighting / Exit Station:
+                </label>
+                <select
+                  value={checkoutExitStationId}
+                  onChange={(e) => setCheckoutExitStationId(Number(e.target.value))}
+                  className="w-full bg-slate-950/80 border border-slate-700 rounded-xl px-3 py-2.5 text-white font-medium text-xs focus:outline-none focus:border-cyan-500 transition-colors"
+                >
+                  {stations.map((st) => {
+                    const fare = getCalculatedFare(Number(checkoutJourney.entry_station_id), Number(st.id));
+                    return (
+                      <option key={st.id} value={st.id}>
+                        {st.name} ({st.zone}) — Fare: ₹{fare.toFixed(2)}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+
+              {/* Fare & Balance Preview */}
+              <div className="bg-gradient-to-br from-cyan-950/30 to-slate-950/50 p-4 rounded-xl border border-cyan-800/40 space-y-2">
+                <div className="flex justify-between items-center text-xs">
+                  <span className="text-slate-400">Calculated Metro Fare:</span>
+                  <span className="text-base font-bold font-mono text-emerald-400">
+                    ₹{getCalculatedFare(Number(checkoutJourney.entry_station_id), checkoutExitStationId).toFixed(2)}
+                  </span>
+                </div>
+                <div className="flex justify-between items-center text-xs">
+                  <span className="text-slate-400">Current Wallet Balance:</span>
+                  <span className="font-mono text-slate-300">
+                    ₹{passengers.find((p) => p.id === checkoutJourney.passenger_id || p.fingerprint_id === Number(checkoutJourney.passenger_id))?.wallet_balance?.toFixed(2) || '250.00'}
+                  </span>
+                </div>
+                <div className="h-px bg-slate-800 my-1" />
+                <div className="flex justify-between items-center text-xs font-semibold">
+                  <span className="text-white">Est. Balance After Exit:</span>
+                  <span className="font-mono text-cyan-300 font-bold">
+                    ₹{(
+                      (passengers.find((p) => p.id === checkoutJourney.passenger_id || p.fingerprint_id === Number(checkoutJourney.passenger_id))?.wallet_balance || 250) -
+                      getCalculatedFare(Number(checkoutJourney.entry_station_id), checkoutExitStationId)
+                    ).toFixed(2)}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="p-4 bg-slate-950/50 border-t border-slate-800 flex justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setCheckoutJourney(null)}
+                className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-sm font-semibold transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={checkoutLoading}
+                onClick={handleAdminCheckOut}
+                className="px-5 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 text-sm font-bold transition-all shadow-md shadow-cyan-500/20 cursor-pointer disabled:cursor-not-allowed flex items-center gap-2"
+              >
+                {checkoutLoading ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    <span>Processing Exit...</span>
+                  </>
+                ) : (
+                  <>
+                    <LogOut className="w-4 h-4" />
+                    <span>Authorize Exit & Deduct Fare</span>
                   </>
                 )}
               </button>

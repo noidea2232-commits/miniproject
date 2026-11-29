@@ -27,10 +27,12 @@ You can type any of the following commands into the top input bar of the Serial 
 
 | Command | Action | When to Use |
 |---|---|---|
-| **`LIST`** | Displays every occupied slot in the optical sensor flash memory (e.g. `[OCCUPIED SLOTS]: #1, #10`). | Use to verify which fingerprints are currently stored inside the sensor. |
+| **`LIST`** | Displays every occupied slot in the optical sensor flash memory (e.g. `[OCCUPIED SLOTS]: #1, #2`). | Use to verify which fingerprints are currently stored inside the sensor. |
 | **`EMPTY`**<br>*(or `CLEAR` or `WIPE`)* | **Wipes ALL fingerprints** from the AS608 flash memory chip in 1 second. | Use to completely erase old test data and start fresh from 0 templates. |
 | **`DELETE <slot>`**<br>*(e.g. `DELETE 10`)* | Erases one specific fingerprint template from sensor flash. | Use to remove a single commuter or test finger. |
 | **`ENROLL <slot>`**<br>*(e.g. `ENROLL 1`)* | Starts guided dual-tap enrollment for slot #1. Saves to sensor flash **AND automatically registers on the website** with ₹250 initial balance. | Use to add a new commuter to both the hardware sensor and the website. |
+| **`STATION <id>`**<br>*(e.g. `STATION 2`)* | **Switches active gate terminal station** on the fly (1: Majestic, 2: Indiranagar, 3: MG Road, etc.). | Use during desktop testing to simulate boarding at Majestic and exiting at Indiranagar! |
+| **`STATIONS`** | Lists all 8 metro network stations with IDs and line zones. | To view available station numbers. |
 | **`HELP`** | Prints the command reference menu and current target server URL. | Anytime you want to review commands. |
 
 ---
@@ -94,21 +96,53 @@ You can type any of the following commands into the top input bar of the Serial 
 ---
 
 #### Step D: Station Exit (Check-Out & Fare Deduction)
-1. Touch the same finger to the sensor again.
-2. The system detects the active journey and selects **CHECK-OUT**.
-3. Serial Monitor displays:
+
+You can check out using **Method 1 (Hardware Sensor)** or **Method 2 (Web Dashboard)**:
+
+##### Method 1: Using the Hardware Fingerprint Sensor
+1. *(Optional Desktop Testing Tip)*: If you want to simulate traveling to a different station, type:
    ```text
-   ╔══════════════════════════════════════╗
-   ║  PASSENGER: Commuter #1              ║
-   ║  BALANCE  : Rs. 250                  ║
-   ║  ACTION   : CHECK-OUT                ║
-   ║  Proceeding in 3 seconds...          ║
-   ╚══════════════════════════════════════╝
+   STATION 2
    ```
-4. After 3 seconds:
-   - Trip fare (₹15.00) is automatically calculated and deducted from the wallet.
-   - Updated balance (₹235.00) is stored in Supabase.
-   - The buzzer plays the authorization chime, the gate opens, and the journey status updates to **COMPLETED** on the website!
+   in the Serial Monitor and press Enter. The gate switches to **Indiranagar (#2)**.
+2. Touch the same enrolled finger to the optical sensor.
+3. The system automatically detects the active journey and switches to **CHECK-OUT**!
+4. The Serial Monitor displays the real-time boarding, destination, and fare preview:
+   ```text
+   ╔══════════════════════════════════════════════════════╗
+   ║  PASSENGER     : Commuter #1
+   ║  ACTION        : CHECK-OUT
+   ║  BOARDED AT    : Majestic (Central Interchange)
+   ║  EXIT TERMINAL : Indiranagar (Zone 2) (#2)
+   ║  WALLET BALANCE: Rs. 250.00
+   ║  Turnstile proceeding in 3 seconds...                ║
+   ╚══════════════════════════════════════════════════════╝
+   ```
+5. After 3 seconds:
+   - Trip fare (₹15.00) is deducted from the wallet.
+   - The Serial Monitor prints the completion summary:
+     ```text
+     ╔══════════════════════════════════════════════════════╗
+     ║  ✓ CHECK-OUT COMPLETED & TURNSTILE UNLOCKED!         ║
+     ║  Fare Deducted : Rs. 15.00
+     ║  New Balance   : Rs. 235.00
+     ╚══════════════════════════════════════════════════════╝
+     ```
+   - The buzzer plays the pleasant authorization chime.
+   - The turnstile barrier opens (`gate_command: OPEN`).
+   - On the live website ([https://taporaa-transit.onrender.com/admin](https://taporaa-transit.onrender.com/admin)), the journey moves to **COMPLETED** and the commuter's balance shows **₹235.00**!
+
+---
+
+##### Method 2: 1-Click Check Out from the Station Operation Center (Web Dashboard)
+1. Open the Admin Dashboard: [https://taporaa-transit.onrender.com/admin](https://taporaa-transit.onrender.com/admin) *(Passcode: `123123`)*.
+2. Navigate to **Journeys & Turnstiles**.
+3. For any active commuter with status `IN_PROGRESS`, click the cyan **Check Out** button in the **Turnstile Action** column.
+4. A modal appears:
+   - Select your Destination Station (e.g. Indiranagar, MG Road).
+   - View the calculated fare and estimated balance.
+   - Click **Authorize Exit & Deduct Fare**!
+5. The journey is immediately completed and the wallet ledger is updated!
 
 ---
 

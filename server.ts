@@ -658,14 +658,10 @@ async function getOrRefreshActiveJourney(passenger: Passenger): Promise<Journey 
       }
       return j;
     } else {
-      // If we have a fresh in-memory active journey created within the last 15 seconds, keep it
-      if (inMem && Date.now() - new Date(inMem.entry_time).getTime() < 15000) {
+      // If we have an active in-memory journey, PRESERVE IT!
+      // NEVER forcefully mark it COMPLETED without an authentic check-out.
+      if (inMem && (inMem.status === 'IN_PROGRESS' || (inMem.status as string) === 'ACTIVE')) {
         return inMem;
-      }
-      for (const j of journeys) {
-        if (isJourneyForPassenger(j, passenger) && (j.status === 'IN_PROGRESS' || (j.status as string) === 'ACTIVE')) {
-          j.status = 'COMPLETED';
-        }
       }
       return undefined;
     }
@@ -1152,13 +1148,16 @@ app.post('/api/device/check-in', async (req: Request, res: Response) => {
     // 8. Prevent duplicate check-in / existing active journey
     let existingActive = getActiveJourney(passenger.id);
     if (existingActive && SUPABASE_URL) {
-      const dbCheck = await supabaseQuery('journeys', {
-        id: `eq.${existingActive.id}`,
-        status: 'eq.ACTIVE',
-      });
-      if (dbCheck.length === 0) {
-        existingActive.status = 'COMPLETED';
-        existingActive = undefined;
+      const numId = parseInt(existingActive.id, 10);
+      if (!isNaN(numId) && String(numId) === String(existingActive.id)) {
+        const dbCheck = await supabaseQuery('journeys', {
+          id: `eq.${numId}`,
+          status: 'eq.ACTIVE',
+        });
+        if (dbCheck.length === 0) {
+          existingActive.status = 'COMPLETED';
+          existingActive = undefined;
+        }
       }
     }
     if (!existingActive && SUPABASE_URL) {
@@ -1475,7 +1474,7 @@ app.post('/api/device/check-out', async (req: Request, res: Response) => {
       });
     }
 
-    let activeJourney = getActiveJourney(passenger.id);
+    let activeJourney = getActiveJourney(passenger.id) || getActiveJourney(fpId);
     if (!activeJourney && SUPABASE_URL) {
       const dbPass = await supabaseQuery('passengers', { fingerprint_id: `eq.${passenger.fingerprint_id}`, limit: '1' });
       const pDbId = dbPass.length > 0 ? dbPass[0].id : passenger.fingerprint_id;
@@ -1672,13 +1671,16 @@ app.post('/api/edge/check-in', async (req: Request, res: Response) => {
     // Duplicate active journey check
     let existingActive = getActiveJourney(passenger.id);
     if (existingActive && SUPABASE_URL) {
-      const dbCheck = await supabaseQuery('journeys', {
-        id: `eq.${existingActive.id}`,
-        status: 'eq.ACTIVE',
-      });
-      if (dbCheck.length === 0) {
-        existingActive.status = 'COMPLETED';
-        existingActive = undefined;
+      const numId = parseInt(existingActive.id, 10);
+      if (!isNaN(numId) && String(numId) === String(existingActive.id)) {
+        const dbCheck = await supabaseQuery('journeys', {
+          id: `eq.${numId}`,
+          status: 'eq.ACTIVE',
+        });
+        if (dbCheck.length === 0) {
+          existingActive.status = 'COMPLETED';
+          existingActive = undefined;
+        }
       }
     }
     if (!existingActive && SUPABASE_URL) {
@@ -1844,7 +1846,7 @@ app.post('/api/edge/check-out', async (req: Request, res: Response) => {
       });
     }
 
-    const activeJourney = getActiveJourney(passenger.id);
+    const activeJourney = getActiveJourney(passenger.id) || getActiveJourney(fpId);
     if (!activeJourney || activeJourney.status !== 'IN_PROGRESS') {
       return res.status(400).json({
         error: 'No active journey',
