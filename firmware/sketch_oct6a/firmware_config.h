@@ -3,7 +3,7 @@
 
 // ============================================================================
 // TAPORAA TRANSIT GATE — ESP32 + AS608 HARDWARE CONFIGURATION
-// Updated: 03-November-2026
+// Updated: 29-November-2026
 // ============================================================================
 
 // ----------------------------------------------------------------------------
@@ -15,14 +15,13 @@
 
 // ----------------------------------------------------------------------------
 // 2. Taporaa Backend API Base URL
-// Choose ONE depending on whether you are running locally or on Render:
+// CHOOSE ONE:
 // ----------------------------------------------------------------------------
-// OPTION A (Local Wi-Fi Testing): Use your computer's local IP address
-#define API_BASE_URL "http://10.150.1.14:3000"
+// OPTION A (Live Render Cloud — Active Production Deployment):
+#define API_BASE_URL "https://taporaa-transit.onrender.com"
 
-// OPTION B (Render Single-Place Cloud Deployment):
-// When deployed on Render, uncomment the line below and enter your Render URL:
-// #define API_BASE_URL "https://your-taporaa-app.onrender.com"
+// OPTION B (Local Wi-Fi Testing — If running locally on your PC):
+// #define API_BASE_URL "http://10.150.1.14:3000"
 
 // ----------------------------------------------------------------------------
 // 3. Hardware Authentication Token

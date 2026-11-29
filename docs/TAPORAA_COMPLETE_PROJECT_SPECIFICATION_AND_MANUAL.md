@@ -328,7 +328,7 @@ sequenceDiagram
 ---
 
 ### 6.4 Commuter Mobile Web Portal Guide
-Open [http://localhost:3000/passenger](http://localhost:3000/passenger) (or your live Render URL):
+Open [https://taporaa-transit.onrender.com/passenger](https://taporaa-transit.onrender.com/passenger) (or [http://localhost:3000/passenger](http://localhost:3000/passenger) locally):
 1. **Selecting Commuter**: Choose your registered profile (e.g. *Manish*, *Kushal*).
 2. **Checking Balance**: View your current real-time prepaid wallet funds.
 3. **Active Journey Card**: When you are currently on a train, an active journey banner appears showing your origin station, departure time, and real-time status.
@@ -340,9 +340,38 @@ Open [http://localhost:3000/passenger](http://localhost:3000/passenger) (or your
 
 ---
 
+### 6.5 Arduino IDE Serial Monitor Operator Guide
+
+The AS608 optical fingerprint sensor possesses its **own onboard flash memory chip** storing up to 120 biometric minutiae templates. Deleting a passenger record on the web database does not erase the physical flash inside the optical sensor unless a delete command is issued to the sensor.
+
+#### Setting up the Serial Monitor:
+1. Connect the ESP32 board to your computer via USB.
+2. In Arduino IDE, select: **Tools -> Board -> ESP32 Dev Module** and choose your **COM Port**.
+3. Open **Tools -> Serial Monitor** (or `Ctrl+Shift+M`).
+4. Set the Serial Baud Rate to **`115200 baud`** in the bottom-right corner.
+5. Set Line Ending to **`Both NL & CR`** or **`Newline`**.
+
+#### Interactive Serial Commands:
+
+| Command | Action | Example Output / Behavior |
+|---|---|---|
+| **`LIST`** | Query and display all enrolled fingerprint slots in AS608 sensor flash. | `[AS608 SENSOR FLASH] Total Enrolled Templates: 2`<br>`[OCCUPIED SLOTS]: #1, #5` |
+| **`ENROLL <slot>`** | Enrolls a new fingerprint into designated slot (`1` to `120`) and auto-registers on website. | Prompts: Step 1 (Place finger) $\rightarrow$ Step 2 (Place same finger again) $\rightarrow$ Saves to flash & syncs to website with ₹250 balance. |
+| **`DELETE <slot>`** | Erases a specific fingerprint template from AS608 sensor flash memory. | `[SUCCESS] AS608 Flash Slot #1 has been ERASED from sensor flash memory. Sensor will no longer recognize it.` |
+| **`EMPTY`** | **WIPES ALL** fingerprint templates from sensor flash memory (factory clean). | `[SUCCESS] AS608 sensor database has been COMPLETELY WIPED! 0 templates remaining.` |
+| **`HELP`** | Displays the full serial command reference menu. | Shows the complete command list and target server URL. |
+
+---
+
 ## 7. Deployment Reference
 
-### 7.1 Local Single-Domain Execution
+### 7.1 Live Production Cloud Deployment (Single Domain on Render)
+- **Live Transit Web App**: [https://taporaa-transit.onrender.com](https://taporaa-transit.onrender.com)
+- **Live Station Operation Center**: [https://taporaa-transit.onrender.com/admin](https://taporaa-transit.onrender.com/admin) *(Passcode: `123123`)*
+- **Live Commuter Mobile Portal**: [https://taporaa-transit.onrender.com/passenger](https://taporaa-transit.onrender.com/passenger)
+- **Live System Health Endpoint**: [https://taporaa-transit.onrender.com/api/health](https://taporaa-transit.onrender.com/api/health)
+
+### 7.2 Local Execution
 ```bash
 # 1. Install dependencies
 pnpm install
@@ -353,15 +382,10 @@ pnpm run build
 # 3. Start authoritative server
 pnpm run dev
 ```
-- **Web App**: [http://localhost:3000](http://localhost:3000)
-- **Admin Dashboard**: [http://localhost:3000/admin](http://localhost:3000/admin) *(Passcode: `123123`)*
-- **Commuter App**: [http://localhost:3000/passenger](http://localhost:3000/passenger)
-- **Health Check**: [http://localhost:3000/api/health](http://localhost:3000/api/health)
-
-### 7.2 Render Cloud Deployment (Single Web Service)
-1. Push to GitHub: `git push origin main`.
-2. On [dashboard.render.com](https://dashboard.render.com), create a **Web Service** from repository `miniproject`.
-3. Set **Build Command**: `pnpm install && pnpm run build`.
-4. Set **Start Command**: `pnpm start`.
+- **Local Web App**: [http://localhost:3000](http://localhost:3000)
+- **Local Admin Dashboard**: [http://localhost:3000/admin](http://localhost:3000/admin) *(Passcode: `123123`)*
+- **Local Commuter App**: [http://localhost:3000/passenger](http://localhost:3000/passenger)
+- **Local Health Check**: [http://localhost:3000/api/health](http://localhost:3000/api/health)
 5. Add Environment Variables from `.env`.
 6. Deploy. Render serves both the API and the React SPA on a single HTTPS domain.
+

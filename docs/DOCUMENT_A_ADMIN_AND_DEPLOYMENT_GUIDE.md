@@ -264,7 +264,7 @@ flowchart LR
     - `ESP32_DEVICE_TOKEN`
     - `ADMIN_ACCESS_PASSCODE`
     - `CORS_ORIGIN`: `*` (or your Vercel URL)
-- Deploy and note your Render URL (e.g. `https://taporaa-backend.onrender.com`).
+- Deploy and note your Render URL (e.g. `https://taporaa-transit.onrender.com`).
 
 ##### 2. Frontend Deployment on Vercel:
 - Connect your GitHub repository to Vercel.
@@ -272,13 +272,13 @@ flowchart LR
 - Build Command: `pnpm run build`
 - Output Directory: `dist`
 - Set Environment Variable:
-  - `VITE_API_BASE_URL`: `https://taporaa-backend.onrender.com`
+  - `VITE_API_BASE_URL`: `https://taporaa-transit.onrender.com`
 - Deploy. Vercel utilizes `vercel.json` for client-side routing.
 
 ##### 3. ESP32 Cloud Connection:
 In `sketch_oct6a.ino`, set:
 ```cpp
-const char* serverUrl = "https://taporaa-backend.onrender.com";
+const char* serverUrl = "https://taporaa-transit.onrender.com";
 ```
 
 ---

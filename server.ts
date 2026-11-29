@@ -3251,15 +3251,32 @@ app.post('/api/hardware/event', async (req: Request, res: Response) => {
 
     if (type === 'ENROLL_SUCCESS' && fingerprint_id) {
       const fpNum = Number(fingerprint_id);
-      let existingP = passengers.find((x) => x.fingerprint_id === fpNum);
-      if (!existingP) {
-        existingP = (await fetchSupabasePassenger(fpNum)) || undefined;
-      }
-      if (!existingP && fpNum >= 1 && fpNum <= 120) {
+      if (fpNum >= 1 && fpNum <= 120) {
         const autoName = `Commuter #${fpNum}`;
         const autoBal = 250;
-        let dbRow: any = null;
+        let p = getPassenger(fpNum);
+
+        // Check if passenger exists in Supabase (even if inactive/blocked)
+        let dbRows: any[] = [];
         if (SUPABASE_URL && (SUPABASE_SERVICE_ROLE_KEY || SUPABASE_ANON_KEY)) {
+          try {
+            dbRows = await supabaseQuery('passengers', { fingerprint_id: `eq.${fpNum}` });
+          } catch (_) {}
+        }
+
+        let dbRow: any = null;
+        if (dbRows.length > 0) {
+          dbRow = dbRows[0];
+          // Reactivate in Supabase
+          const updBal = Number(dbRow.wallet_balance) < 50 ? autoBal : Number(dbRow.wallet_balance);
+          await supabaseUpdate('passengers', { fingerprint_id: `eq.${fpNum}` }, {
+            status: 'ACTIVE',
+            wallet_balance: updBal,
+          });
+          dbRow.status = 'ACTIVE';
+          dbRow.wallet_balance = updBal;
+        } else if (SUPABASE_URL && (SUPABASE_SERVICE_ROLE_KEY || SUPABASE_ANON_KEY)) {
+          // Insert brand new row in Supabase
           dbRow = await supabaseInsert('passengers', {
             fingerprint_id: fpNum,
             name: autoName,
@@ -3267,9 +3284,10 @@ app.post('/api/hardware/event', async (req: Request, res: Response) => {
             status: 'ACTIVE',
           });
         }
-        const newP: Passenger = dbRow
+
+        const resolvedPassenger: Passenger = dbRow
           ? mapDbPassenger(dbRow)
-          : {
+          : (p || {
               id: `TAP-PASS-${fpNum}`,
               name: autoName,
               fingerprint_id: fpNum,
@@ -3278,16 +3296,61 @@ app.post('/api/hardware/event', async (req: Request, res: Response) => {
               phone: `+91 98450 •••${String(fpNum).padStart(2, '0')}`,
               email: `commuter${fpNum}@taporaa.transit`,
               created_at: new Date().toISOString(),
-            };
-        passengers.push(newP);
+            });
+
+        resolvedPassenger.status = 'active';
+        if (resolvedPassenger.wallet_balance < 50) resolvedPassenger.wallet_balance = autoBal;
+
+        const dbId = dbRow ? Number(dbRow.id) : (fpIdToDbId.get(fpNum) || fpNum);
+        registerPassengerCache(dbId, fpNum, resolvedPassenger);
+
         addDeviceEvent({
           type: 'PASSENGER_CREATED',
           fingerprint_id: fpNum,
-          passenger_name: autoName,
+          passenger_name: resolvedPassenger.name,
           device_id: devId,
-          details: { message: `Auto-registered newly enrolled biometric template #${fpNum} into transit database.` },
+          details: { message: `Biometric template AS608 Slot #${fpNum} is active in transit database with ₹${resolvedPassenger.wallet_balance} balance.` },
         });
       }
+    }
+
+    if (type === 'ENROLL_DELETE' && fingerprint_id) {
+      const fpNum = Number(fingerprint_id);
+      const pIdx = passengers.findIndex((x) => x.fingerprint_id === fpNum);
+      const p = pIdx >= 0 ? passengers[pIdx] : undefined;
+      const pDbId = fpIdToDbId.get(fpNum) || fpNum;
+
+      if (SUPABASE_URL && (SUPABASE_SERVICE_ROLE_KEY || SUPABASE_ANON_KEY)) {
+        const activeKey = SUPABASE_SERVICE_ROLE_KEY || SUPABASE_ANON_KEY;
+        try {
+          await fetch(`${SUPABASE_URL.replace(/\/$/, '')}/rest/v1/wallet_transactions?or=(passenger_id.eq.${pDbId},passenger_id.eq.${fpNum})`, {
+            method: 'DELETE',
+            headers: { apikey: activeKey, Authorization: `Bearer ${activeKey}` },
+          });
+          await fetch(`${SUPABASE_URL.replace(/\/$/, '')}/rest/v1/journeys?or=(passenger_id.eq.${pDbId},passenger_id.eq.${fpNum})`, {
+            method: 'DELETE',
+            headers: { apikey: activeKey, Authorization: `Bearer ${activeKey}` },
+          });
+          await fetch(`${SUPABASE_URL.replace(/\/$/, '')}/rest/v1/passengers?or=(fingerprint_id.eq.${fpNum},id.eq.${pDbId})`, {
+            method: 'DELETE',
+            headers: { apikey: activeKey, Authorization: `Bearer ${activeKey}` },
+          });
+        } catch (_) {}
+      }
+
+      fpIdToPassenger.delete(fpNum);
+      dbIdToPassenger.delete(Number(pDbId));
+      fpIdToDbId.delete(fpNum);
+      dbIdToFpId.delete(Number(pDbId));
+      if (pIdx >= 0) passengers.splice(pIdx, 1);
+
+      addDeviceEvent({
+        type: 'PASSENGER_DELETED',
+        fingerprint_id: fpNum,
+        passenger_name: p?.name || `Slot #${fpNum}`,
+        device_id: devId,
+        details: { message: `Hardware sensor erased Slot #${fpNum}. Removed from transit database.` },
+      });
     }
 
     return res.json({ success: true, event_id: event.id });

@@ -55,11 +55,16 @@ void soundSuccessChime();
 void soundErrorChime();
 void soundConfirmBeep();
 bool enrollFingerprint(uint8_t id);
+bool deleteFingerprint(uint8_t id);
+bool emptyAllFingerprints();
+void listEnrolledSlots();
+void printHelpMenu();
 void checkSerialCommands();
 void processTransitScan(int fingerId, int confidence);
 void reportUnknownFingerprint();
 void sendHeartbeat();
 void notifyBackendEnrollment(int slot);
+void notifyBackendDeletion(int slot);
 void openGateActuator();
 void connectToWiFi();
 
@@ -107,11 +112,8 @@ void setup() {
     soundErrorChime();
   }
 
-  Serial.println(F(""));
-  Serial.println(F("[INFO] ENROLLMENT: Type 'ENROLL <slot>' (e.g. ENROLL 6) in Serial Monitor."));
-  Serial.println(F("[INFO] BUZZER TONES: Authorized=Rising chime, Unauthorized=5-beep alarm, Error=Low tone"));
-  Serial.println(F("[INFO] WORKFLOW: Scan -> Lookup Name -> 3s Confirmation Window -> Check-In/Out"));
-  Serial.println(F("========================================================\n"));
+  // Display command reference menu
+  printHelpMenu();
 
   // Connect to Wi-Fi
   connectToWiFi();
@@ -356,6 +358,119 @@ bool enrollFingerprint(uint8_t id) {
 }
 
 // ----------------------------------------------------------------------------
+// Help Menu Display
+// ----------------------------------------------------------------------------
+void printHelpMenu() {
+  Serial.println(F("\n========================================================"));
+  Serial.println(F("   TAPORAA BIOMETRIC GATE — SERIAL COMMAND REFERENCE    "));
+  Serial.println(F("========================================================"));
+  Serial.println(F("  LIST          : List all enrolled slots in sensor flash"));
+  Serial.println(F("  ENROLL <slot> : Enroll new fingerprint (e.g. ENROLL 1, ENROLL 2)"));
+  Serial.println(F("  DELETE <slot> : Erase a fingerprint from sensor (e.g. DELETE 1)"));
+  Serial.println(F("  EMPTY         : WIPE ALL fingerprints from sensor memory"));
+  Serial.println(F("  HELP          : Display this command menu"));
+  Serial.println(F("========================================================"));
+  Serial.println(F(" * Tip: Slot ID must be between 1 and 120."));
+  Serial.print(F(" * Target Server: "));
+  Serial.println(API_BASE_URL);
+  Serial.println(F("========================================================\n"));
+}
+
+// ----------------------------------------------------------------------------
+// Delete Specific Fingerprint From Sensor Flash
+// ----------------------------------------------------------------------------
+bool deleteFingerprint(uint8_t id) {
+  if (id < 1 || id > AS608_MAX_CAPACITY) {
+    Serial.println(F("[DELETE] Error: Slot ID must be between 1 and 120."));
+    soundErrorChime();
+    return false;
+  }
+  Serial.print(F("[DELETE] Erasing template from AS608 Flash Slot #"));
+  Serial.print(id);
+  Serial.println(F("..."));
+
+  uint8_t p = finger.deleteModel(id);
+  if (p == FINGERPRINT_OK) {
+    Serial.println(F("\n========================================================"));
+    Serial.print(F(" [SUCCESS] AS608 Flash Slot #"));
+    Serial.print(id);
+    Serial.println(F(" has been ERASED from sensor flash memory."));
+    Serial.println(F(" Sensor will no longer recognize this old fingerprint."));
+    Serial.println(F("========================================================\n"));
+    soundSuccessChime();
+
+    // Tell backend to remove passenger so website reflects immediately
+    notifyBackendDeletion(id);
+    return true;
+  } else {
+    Serial.print(F("[DELETE] Error erasing slot #"));
+    Serial.print(id);
+    Serial.print(F(": Code 0x"));
+    Serial.println(p, HEX);
+    soundErrorChime();
+    return false;
+  }
+}
+
+// ----------------------------------------------------------------------------
+// Wipe ALL Fingerprints From Sensor Flash Memory
+// ----------------------------------------------------------------------------
+bool emptyAllFingerprints() {
+  Serial.println(F("\n========================================================"));
+  Serial.println(F(" [WIPING] Emptying ALL fingerprint templates from AS608 flash..."));
+  Serial.println(F("========================================================"));
+
+  uint8_t p = finger.emptyDatabase();
+  if (p == FINGERPRINT_OK) {
+    Serial.println(F(" [SUCCESS] AS608 sensor database has been COMPLETELY WIPED!"));
+    Serial.println(F(" All old fingerprints are cleared. 0 templates remaining."));
+    Serial.println(F("========================================================\n"));
+    soundSuccessChime();
+    return true;
+  } else {
+    Serial.print(F("[EMPTY] Error wiping database: Code 0x"));
+    Serial.println(p, HEX);
+    soundErrorChime();
+    return false;
+  }
+}
+
+// ----------------------------------------------------------------------------
+// List Enrolled Fingerprint Slots
+// ----------------------------------------------------------------------------
+void listEnrolledSlots() {
+  finger.getTemplateCount();
+  Serial.println(F("\n========================================================"));
+  Serial.print(F(" [AS608 SENSOR FLASH] Total Enrolled Templates: "));
+  Serial.println(finger.templateCount);
+  Serial.print(F(" [OCCUPIED SLOTS]: "));
+
+  if (finger.templateCount == 0) {
+    Serial.println(F("None (Sensor is completely empty)"));
+    Serial.println(F("========================================================\n"));
+    return;
+  }
+
+  bool foundAny = false;
+  int maxSlots = (finger.capacity > 0 && finger.capacity <= 120) ? finger.capacity : 120;
+  for (int id = 1; id <= maxSlots; id++) {
+    if (finger.loadModel(id) == FINGERPRINT_OK) {
+      if (foundAny) Serial.print(F(", "));
+      Serial.print(F("#"));
+      Serial.print(id);
+      foundAny = true;
+    }
+  }
+  if (!foundAny) {
+    Serial.print(F("(Template count is "));
+    Serial.print(finger.templateCount);
+    Serial.print(F(", but slot query returned none)"));
+  }
+  Serial.println(F(""));
+  Serial.println(F("========================================================\n"));
+}
+
+// ----------------------------------------------------------------------------
 // Serial Monitor Command Listener
 // ----------------------------------------------------------------------------
 void checkSerialCommands() {
@@ -364,37 +479,45 @@ void checkSerialCommands() {
     cmd.trim();
     if (cmd.length() == 0) return;
 
-    if (cmd.startsWith("ENROLL") || cmd.startsWith("enroll") || cmd.startsWith("E") || cmd.startsWith("e")) {
+    String upperCmd = cmd;
+    upperCmd.toUpperCase();
+
+    if (upperCmd.startsWith("ENROLL") || upperCmd.startsWith("E ") || upperCmd.startsWith("REG")) {
       int slot = -1;
       int spaceIdx = cmd.indexOf(' ');
       if (spaceIdx > 0) {
         slot = cmd.substring(spaceIdx + 1).toInt();
-      } else {
-        String numPart = "";
-        for (unsigned int i = 0; i < cmd.length(); i++) {
-          if (isDigit(cmd.charAt(i))) numPart += cmd.charAt(i);
-        }
-        slot = numPart.toInt();
       }
-
       if (slot >= 1 && slot <= AS608_MAX_CAPACITY) {
         enrollFingerprint(slot);
       } else {
-        Serial.println(F("[COMMAND] Usage: Type 'ENROLL <slot>' (e.g. ENROLL 6) to store a new finger."));
+        Serial.println(F("[COMMAND] Usage: Type 'ENROLL <slot>' (e.g. ENROLL 1, ENROLL 2)"));
       }
+    } else if (upperCmd.startsWith("DELETE") || upperCmd.startsWith("DEL") || upperCmd.startsWith("REMOVE") || upperCmd.startsWith("D ")) {
+      int slot = -1;
+      int spaceIdx = cmd.indexOf(' ');
+      if (spaceIdx > 0) {
+        slot = cmd.substring(spaceIdx + 1).toInt();
+      }
+      if (slot >= 1 && slot <= AS608_MAX_CAPACITY) {
+        deleteFingerprint(slot);
+      } else {
+        Serial.println(F("[COMMAND] Usage: Type 'DELETE <slot>' (e.g. DELETE 1, DELETE 4)"));
+      }
+    } else if (upperCmd == "EMPTY" || upperCmd == "CLEAR" || upperCmd == "WIPE" || upperCmd == "DELETE ALL" || upperCmd == "RESET") {
+      emptyAllFingerprints();
+    } else if (upperCmd == "LIST" || upperCmd == "SHOW" || upperCmd == "L") {
+      listEnrolledSlots();
+    } else if (upperCmd == "HELP" || upperCmd == "H" || upperCmd == "?") {
+      printHelpMenu();
     } else if (cmd.toInt() >= 1 && cmd.toInt() <= AS608_MAX_CAPACITY) {
-      // Direct slot number typed, e.g. "6" or "7"
+      // Direct slot number typed, e.g. "1" or "2"
+      Serial.print(F("[COMMAND] Slot #"));
+      Serial.print(cmd.toInt());
+      Serial.println(F(" entered. Starting enrollment..."));
       enrollFingerprint(cmd.toInt());
-    } else if (cmd == "LIST" || cmd == "list") {
-      finger.getTemplateCount();
-      Serial.print(F("[AS608] Enrolled Templates in Sensor Flash: "));
-      Serial.println(finger.templateCount);
-    } else if (cmd == "HELP" || cmd == "help") {
-      Serial.println(F("\n--- TAPORAA GATE SERIAL COMMANDS ---"));
-      Serial.println(F("  ENROLL <slot>  : Enroll new fingerprint into AS608 flash (e.g. ENROLL 6)"));
-      Serial.println(F("  <number>       : Shortcut to enroll into slot (e.g. 6, 7)"));
-      Serial.println(F("  LIST           : Check enrolled template count in AS608 flash"));
-      Serial.println(F("  HELP           : Show this help menu\n"));
+    } else {
+      Serial.println(F("[COMMAND] Unrecognized command. Type HELP for command list."));
     }
   }
 }
@@ -549,6 +672,10 @@ void processTransitScan(int fingerId, int confidence) {
   } else if (lookupCode == 404) {
     // Passenger not recognized in database — sound alarm, do NOT proceed
     Serial.println(F("[LOOKUP] *** PASSENGER NOT IN DATABASE — UNAUTHORIZED ACCESS DENIED ***"));
+    Serial.print(F("[TIP] This fingerprint is still saved in AS608 Sensor Flash Slot #"));
+    Serial.print(fingerId);
+    Serial.println(F("! To erase it from sensor memory, type: DELETE "));
+    Serial.println(fingerId);
     soundUnknownAlarm();
     reportUnknownFingerprint();
     return;
@@ -702,8 +829,15 @@ void sendHeartbeat() {
 // Backend Enrollment Sync
 // ----------------------------------------------------------------------------
 void notifyBackendEnrollment(int slot) {
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println(F("[BACKEND SYNC] Wi-Fi not connected! Cannot notify website."));
+    return;
+  }
+
   HTTPClient http;
   String url = String(API_BASE_URL) + "/api/hardware/event";
+  Serial.print(F("[BACKEND SYNC] Registering commuter on website at: "));
+  Serial.println(url);
 
   http.begin(url);
   http.addHeader("Content-Type", "application/json");
@@ -718,8 +852,54 @@ void notifyBackendEnrollment(int slot) {
 
   String requestBody;
   serializeJson(doc, requestBody);
-  http.POST(requestBody);
+  int httpCode = http.POST(requestBody);
+  String response = http.getString();
   http.end();
+
+  Serial.print(F("[BACKEND SYNC] HTTP Status: "));
+  Serial.println(httpCode);
+  if (httpCode == 200 || httpCode == 201) {
+    Serial.println(F("========================================================"));
+    Serial.print(F(" [WEBSITE SYNC SUCCESS] Commuter #"));
+    Serial.print(slot);
+    Serial.println(F(" is now ACTIVE on the website with Rs. 250 balance!"));
+    Serial.println(F(" It will appear immediately in your Admin Dashboard table."));
+    Serial.println(F("========================================================\n"));
+  } else {
+    Serial.print(F("[BACKEND SYNC WARNING] Server response: "));
+    Serial.println(response);
+    Serial.print(F(" -> Check that API_BASE_URL in firmware_config.h matches: "));
+    Serial.println(API_BASE_URL);
+  }
+}
+
+// ----------------------------------------------------------------------------
+// Backend Deletion Sync
+// ----------------------------------------------------------------------------
+void notifyBackendDeletion(int slot) {
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  HTTPClient http;
+  String url = String(API_BASE_URL) + "/api/hardware/event";
+
+  http.begin(url);
+  http.addHeader("Content-Type", "application/json");
+  http.addHeader("x-device-token", DEVICE_TOKEN);
+  http.setTimeout(8000);
+
+  StaticJsonDocument<256> doc;
+  doc["type"] = "ENROLL_DELETE";
+  doc["fingerprint_id"] = slot;
+  doc["device_id"] = DEVICE_ID;
+  doc["station_name"] = "AS608 Gate Terminal";
+
+  String requestBody;
+  serializeJson(doc, requestBody);
+  int httpCode = http.POST(requestBody);
+  http.end();
+
+  Serial.print(F("[BACKEND SYNC] Deletion synced with website. Code: "));
+  Serial.println(httpCode);
 }
 
 // ----------------------------------------------------------------------------
