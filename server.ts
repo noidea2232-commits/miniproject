@@ -822,8 +822,26 @@ app.post('/api/device/passenger-lookup', async (req: Request, res: Response) => 
 
     const fpId = fpNum;
 
-    // 3. Forward request securely to existing Supabase Edge Function
-    if (SUPABASE_URL && BIO_DEVICE_TOKEN) {
+    // 3. Resolve passenger:
+    // Step A: Check in-memory cache & registered maps
+    let realPassenger = getPassenger(fpId);
+
+    // Step B: Query Supabase passengers table directly to guarantee fresh state
+    if (SUPABASE_URL && (SUPABASE_SERVICE_ROLE_KEY || SUPABASE_ANON_KEY)) {
+      try {
+        const dbRows = await supabaseQuery('passengers', { fingerprint_id: `eq.${fpId}`, limit: '1' });
+        if (dbRows.length > 0) {
+          realPassenger = mapDbPassenger(dbRows[0]);
+          const pDbId = Number(dbRows[0].id);
+          registerPassengerCache(pDbId, fpId, realPassenger);
+        }
+      } catch (dbErr: any) {
+        console.warn(`[Lookup] Direct Supabase query error for FP #${fpId}:`, dbErr.message);
+      }
+    }
+
+    // Step C: Try Supabase Edge Function if still not resolved
+    if (!realPassenger && SUPABASE_URL && BIO_DEVICE_TOKEN) {
       try {
         const edgeUrl = `${SUPABASE_URL.replace(/\/$/, '')}/functions/v1/passenger-lookup`;
         const edgeRes = await fetch(edgeUrl, {
@@ -838,62 +856,68 @@ app.post('/api/device/passenger-lookup', async (req: Request, res: Response) => 
 
         if (edgeRes.ok) {
           const edgeData = await edgeRes.json();
-          if (!edgeData.recognized || !edgeData.passenger) {
-            return res.status(404).json({
-              success: false,
-              recognized: false,
-              error: 'Passenger not recognized',
-              message: edgeData.error || `No registered passenger found with fingerprint ID: ${fpId}`,
-              code: 'PASSENGER_NOT_FOUND',
-            });
+          if (edgeData.recognized && edgeData.passenger) {
+            realPassenger = {
+              id: `TAP-PASS-${edgeData.passenger.fingerprint_id}`,
+              name: edgeData.passenger.name,
+              fingerprint_id: edgeData.passenger.fingerprint_id,
+              wallet_balance: Number(edgeData.passenger.wallet_balance),
+              status: edgeData.passenger.status?.toLowerCase() === 'active' ? 'active' : 'inactive',
+              phone: edgeData.passenger.phone || `+91 98450 •••${String(edgeData.passenger.fingerprint_id).padStart(2, '0')}`,
+              email: edgeData.passenger.email || `${edgeData.passenger.name.toLowerCase().replace(/\s+/g, '.')}@taporaa.transit`,
+              created_at: new Date().toISOString(),
+            };
+            const pDbId = Number(edgeData.passenger.id || fpId);
+            registerPassengerCache(pDbId, fpId, realPassenger);
           }
-
-          const realPassenger: Passenger = {
-            id: `TAP-PASS-${edgeData.passenger.fingerprint_id}`,
-            name: edgeData.passenger.name,
-            fingerprint_id: edgeData.passenger.fingerprint_id,
-            wallet_balance: Number(edgeData.passenger.wallet_balance),
-            status: edgeData.passenger.status?.toLowerCase() === 'active' ? 'active' : 'inactive',
-            phone: edgeData.passenger.phone || `+91 98450 •••${String(edgeData.passenger.fingerprint_id).padStart(2, '0')}`,
-            email: edgeData.passenger.email || `${edgeData.passenger.name.toLowerCase().replace(/\s+/g, '.') }@taporaa.transit`,
-            created_at: new Date().toISOString(),
-          };
-
-          // Synchronize cached passenger state
-          const existingIdx = passengers.findIndex((p) => p.fingerprint_id === realPassenger.fingerprint_id);
-          if (existingIdx >= 0) {
-            passengers[existingIdx] = realPassenger;
-          } else {
-            passengers.push(realPassenger);
-          }
-
-          const active = getActiveJourney(realPassenger.id);
-
-          return res.status(200).json({
-            success: true,
-            recognized: true,
-            passenger: realPassenger,
-            has_active_journey: !!active,
-            active_journey: active || null,
-          });
-        } else {
-          const edgeData = await edgeRes.json().catch(() => ({}));
-          return res.status(404).json({
-            success: false,
-            recognized: false,
-            error: edgeData.error || 'Passenger not recognized',
-            message: `No registered passenger found with fingerprint ID: ${fpId}`,
-            code: 'PASSENGER_NOT_FOUND',
-          });
         }
-      } catch (err: any) {
-        console.warn(`[Device Proxy] Supabase Edge Function error for FP #${fpId}:`, err.message);
+      } catch (edgeErr: any) {
+        console.warn(`[Lookup] Edge function error for FP #${fpId}:`, edgeErr.message);
       }
     }
 
-    // Fallback to local memory cache if Supabase Edge Function was unreachable
-    const cachedPassenger = getPassenger(fpId);
-    if (!cachedPassenger) {
+    // Step D: If genuinely not in database, but valid AS608 hardware slot (1-120),
+    // auto-register the newly recognized fingerprint with ₹250 initial balance
+    if (!realPassenger && fpId >= 1 && fpId <= 120) {
+      try {
+        const autoName = `Commuter #${fpId}`;
+        const autoBal = 250;
+        let dbRow: any = null;
+        if (SUPABASE_URL && (SUPABASE_SERVICE_ROLE_KEY || SUPABASE_ANON_KEY)) {
+          dbRow = await supabaseInsert('passengers', {
+            fingerprint_id: fpId,
+            name: autoName,
+            wallet_balance: autoBal,
+            status: 'ACTIVE',
+          });
+        }
+        realPassenger = dbRow
+          ? mapDbPassenger(dbRow)
+          : {
+              id: `TAP-PASS-${fpId}`,
+              name: autoName,
+              fingerprint_id: fpId,
+              wallet_balance: autoBal,
+              status: 'active',
+              phone: `+91 98450 •••${String(fpId).padStart(2, '0')}`,
+              email: `commuter${fpId}@taporaa.transit`,
+              created_at: new Date().toISOString(),
+            };
+        const pDbId = dbRow ? Number(dbRow.id) : fpId;
+        registerPassengerCache(pDbId, fpId, realPassenger);
+        addDeviceEvent({
+          type: 'PASSENGER_CREATED',
+          fingerprint_id: fpId,
+          passenger_name: autoName,
+          device_id: 'AUTO-BIOMETRIC-GATE',
+          details: { message: `Auto-registered recognized biometric slot #${fpId} into transit database with ₹${autoBal} initial balance.` },
+        });
+      } catch (autoErr: any) {
+        console.warn('[Lookup] Auto-provision error:', autoErr.message);
+      }
+    }
+
+    if (!realPassenger) {
       return res.status(404).json({
         success: false,
         recognized: false,
@@ -903,14 +927,15 @@ app.post('/api/device/passenger-lookup', async (req: Request, res: Response) => 
       });
     }
 
-    const active = getActiveJourney(cachedPassenger.id);
+    const active = await getOrRefreshActiveJourney(realPassenger);
+
     return res.status(200).json({
       success: true,
       recognized: true,
-      passenger: cachedPassenger,
+      passenger: realPassenger,
       has_active_journey: !!active,
       active_journey: active || null,
-      source: 'local_cache',
+      source: 'transit_core',
     });
   } catch (error: any) {
     console.error('[Device API] Internal server error:', error.message);

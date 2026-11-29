@@ -205,19 +205,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ stations, fareRu
     }
   }, [isAuthenticated]);
 
-  // Periodic Polling for Device Events & Terminal Status when viewing Device Monitor
+  // Periodic Polling for Device Events, Journeys & Passenger updates
   useEffect(() => {
     if (!isAuthenticated) return;
     const interval = setInterval(async () => {
       try {
-        const [dRes, eRes] = await Promise.all([
+        const [dRes, eRes, jRes, pRes] = await Promise.all([
           api.getDevices().catch(() => null),
           api.getDeviceEvents({ limit: 100 }).catch(() => null),
+          api.getJourneys({ limit: 50 }).catch(() => null),
+          api.getPassengers().catch(() => null),
         ]);
         if (dRes && dRes.devices) setDevices(dRes.devices);
         if (eRes && eRes.events) setDeviceEventsList(eRes.events);
+        if (jRes && jRes.journeys) setJourneys(jRes.journeys);
+        if (pRes && pRes.passengers) setPassengers(pRes.passengers);
       } catch {}
-    }, 3500);
+    }, 3000);
 
     return () => clearInterval(interval);
   }, [isAuthenticated, activeSection]);
